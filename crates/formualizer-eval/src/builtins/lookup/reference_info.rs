@@ -125,20 +125,71 @@ impl Function for RowFn {
             Err(e) => return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e))),
         };
 
-        // Extract row number from reference (1-based)
-        let row_1based = match &reference {
-            ReferenceType::Cell { row, .. } => *row as i64,
+        const EXCEL_MAX_ROWS: u32 = 1_048_576;
+        match &reference {
+            ReferenceType::Cell { row, .. } => {
+                Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(*row as i64)))
+            }
             ReferenceType::Range {
                 start_row: Some(sr),
+                end_row: Some(er),
                 ..
-            } => *sr as i64,
-            // Full-column references like A:A use first row
+            } => {
+                let (lo, hi) = if sr <= er { (*sr, *er) } else { (*er, *sr) };
+                if lo == hi {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(lo as i64)))
+                } else if (hi - lo) > EXCEL_MAX_ROWS {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+                        ExcelError::new(ExcelErrorKind::Num),
+                    )))
+                } else {
+                    let rows: Vec<Vec<LiteralValue>> = (lo..=hi)
+                        .map(|r| vec![LiteralValue::Int(r as i64)])
+                        .collect();
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(rows)))
+                }
+            }
             ReferenceType::Range {
-                start_row: None,
+                start_row,
                 end_row: None,
                 ..
-            } => 1,
-            // Fallback: resolve the reference and use the view origin
+            } => {
+                if let Err(e) = ctx.resolve_range_view(&reference, ctx.current_sheet()) {
+                    if e.kind != ExcelErrorKind::NImpl {
+                        return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
+                    }
+                }
+                let lo = start_row.unwrap_or(1).max(1);
+                let hi = EXCEL_MAX_ROWS;
+                if lo >= hi {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(lo as i64)))
+                } else {
+                    let rows: Vec<Vec<LiteralValue>> = (lo..=hi)
+                        .map(|r| vec![LiteralValue::Int(r as i64)])
+                        .collect();
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(rows)))
+                }
+            }
+            ReferenceType::Range {
+                start_row: None,
+                end_row: Some(er),
+                ..
+            } => {
+                if let Err(e) = ctx.resolve_range_view(&reference, ctx.current_sheet()) {
+                    if e.kind != ExcelErrorKind::NImpl {
+                        return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
+                    }
+                }
+                let hi = (*er).clamp(1, EXCEL_MAX_ROWS);
+                if hi == 1 {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(1)))
+                } else {
+                    let rows: Vec<Vec<LiteralValue>> = (1..=hi)
+                        .map(|r| vec![LiteralValue::Int(r as i64)])
+                        .collect();
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(rows)))
+                }
+            }
             _ => match ctx.resolve_range_view(&reference, ctx.current_sheet()) {
                 Ok(view) => {
                     if view.is_empty() {
@@ -146,17 +197,20 @@ impl Function for RowFn {
                             ExcelError::new(ExcelErrorKind::Ref),
                         )));
                     }
-                    view.start_row() as i64 + 1
+                    let lo = view.start_row() as i64 + 1;
+                    let hi = view.end_row() as i64 + 1;
+                    if lo == hi {
+                        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(lo)))
+                    } else {
+                        let rows: Vec<Vec<LiteralValue>> = (lo..=hi)
+                            .map(|r| vec![LiteralValue::Int(r)])
+                            .collect();
+                        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(rows)))
+                    }
                 }
-                Err(e) => {
-                    return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
-                }
+                Err(e) => Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e))),
             },
-        };
-
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(
-            row_1based,
-        )))
+        }
     }
 }
 
@@ -409,20 +463,71 @@ impl Function for ColumnFn {
             Err(e) => return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e))),
         };
 
-        // Extract column number from reference (1-based)
-        let col_1based = match &reference {
-            ReferenceType::Cell { col, .. } => *col as i64,
+        const EXCEL_MAX_COLS: u32 = 16_384;
+        match &reference {
+            ReferenceType::Cell { col, .. } => {
+                Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(*col as i64)))
+            }
             ReferenceType::Range {
                 start_col: Some(sc),
+                end_col: Some(ec),
                 ..
-            } => *sc as i64,
-            // Full-row references like 1:1 use first column
+            } => {
+                let (lo, hi) = if sc <= ec { (*sc, *ec) } else { (*ec, *sc) };
+                if lo == hi {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(lo as i64)))
+                } else if (hi - lo) > EXCEL_MAX_COLS {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(
+                        ExcelError::new(ExcelErrorKind::Num),
+                    )))
+                } else {
+                    let cols: Vec<LiteralValue> = (lo..=hi)
+                        .map(|c| LiteralValue::Int(c as i64))
+                        .collect();
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(vec![cols])))
+                }
+            }
             ReferenceType::Range {
-                start_col: None,
+                start_col,
                 end_col: None,
                 ..
-            } => 1,
-            // Fallback: resolve the reference and use the view origin
+            } => {
+                if let Err(e) = ctx.resolve_range_view(&reference, ctx.current_sheet()) {
+                    if e.kind != ExcelErrorKind::NImpl {
+                        return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
+                    }
+                }
+                let lo = start_col.unwrap_or(1).max(1);
+                let hi = EXCEL_MAX_COLS;
+                if lo >= hi {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(lo as i64)))
+                } else {
+                    let cols: Vec<LiteralValue> = (lo..=hi)
+                        .map(|c| LiteralValue::Int(c as i64))
+                        .collect();
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(vec![cols])))
+                }
+            }
+            ReferenceType::Range {
+                start_col: None,
+                end_col: Some(ec),
+                ..
+            } => {
+                if let Err(e) = ctx.resolve_range_view(&reference, ctx.current_sheet()) {
+                    if e.kind != ExcelErrorKind::NImpl {
+                        return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
+                    }
+                }
+                let hi = (*ec).clamp(1, EXCEL_MAX_COLS);
+                if hi == 1 {
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(1)))
+                } else {
+                    let cols: Vec<LiteralValue> = (1..=hi)
+                        .map(|c| LiteralValue::Int(c as i64))
+                        .collect();
+                    Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(vec![cols])))
+                }
+            }
             _ => match ctx.resolve_range_view(&reference, ctx.current_sheet()) {
                 Ok(view) => {
                     if view.is_empty() {
@@ -430,17 +535,20 @@ impl Function for ColumnFn {
                             ExcelError::new(ExcelErrorKind::Ref),
                         )));
                     }
-                    view.start_col() as i64 + 1
+                    let lo = view.start_col() as i64 + 1;
+                    let hi = view.end_col() as i64 + 1;
+                    if lo == hi {
+                        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(lo)))
+                    } else {
+                        let cols: Vec<LiteralValue> = (lo..=hi)
+                            .map(|c| LiteralValue::Int(c))
+                            .collect();
+                        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Array(vec![cols])))
+                    }
                 }
-                Err(e) => {
-                    return Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e)));
-                }
+                Err(e) => Ok(crate::traits::CalcValue::Scalar(LiteralValue::Error(e))),
             },
-        };
-
-        Ok(crate::traits::CalcValue::Scalar(LiteralValue::Int(
-            col_1based,
-        )))
+        }
     }
 }
 
@@ -628,7 +736,14 @@ mod tests {
             .dispatch(&args2, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert_eq!(result2, LiteralValue::Int(1));
+        assert_eq!(
+            result2,
+            LiteralValue::Array(vec![
+                vec![LiteralValue::Int(1)],
+                vec![LiteralValue::Int(2)],
+                vec![LiteralValue::Int(3)],
+            ])
+        );
     }
 
     #[test]
@@ -665,7 +780,14 @@ mod tests {
             .dispatch(&args, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert_eq!(result, LiteralValue::Int(1));
+        match result {
+            LiteralValue::Array(rows) => {
+                assert_eq!(rows.len(), 1_048_576);
+                assert_eq!(rows[0], vec![LiteralValue::Int(1)]);
+                assert_eq!(rows[1_048_575], vec![LiteralValue::Int(1_048_576)]);
+            }
+            other => panic!("expected 1_048_576-row array, got {other:?}"),
+        }
     }
 
     #[test]
@@ -837,7 +959,14 @@ mod tests {
             .dispatch(&args2, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert_eq!(result2, LiteralValue::Int(2));
+        assert_eq!(
+            result2,
+            LiteralValue::Array(vec![vec![
+                LiteralValue::Int(2),
+                LiteralValue::Int(3),
+                LiteralValue::Int(4),
+            ]])
+        );
     }
 
     #[test]
@@ -874,7 +1003,15 @@ mod tests {
             .dispatch(&args, &ctx.function_context(None))
             .unwrap()
             .into_literal();
-        assert_eq!(result, LiteralValue::Int(1));
+        match result {
+            LiteralValue::Array(rows) => {
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0].len(), 16_384);
+                assert_eq!(rows[0][0], LiteralValue::Int(1));
+                assert_eq!(rows[0][16_383], LiteralValue::Int(16_384));
+            }
+            other => panic!("expected 16_384-col array, got {other:?}"),
+        }
     }
 
     #[test]
